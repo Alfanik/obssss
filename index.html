@@ -252,6 +252,9 @@
                         <button id="tab-btn-widgets" onclick="switchControlTab('widgets')" class="px-3 py-2 text-xs font-bold border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition cursor-pointer">
                             <i class="fa-solid fa-shapes text-amber-400"></i> Виджеты
                         </button>
+                        <!-- Dell quiz tab -->
+                        <button id="tab-btn-quiz" type="button" onclick="switchControlTab('quiz')" class="px-3 py-2 text-xs font-bold border-b-2 border-transparent text-slate-400">Викторины</button>
+                        <!-- /Dell quiz tab -->
                         <button id="tab-btn-drawing" onclick="switchControlTab('drawing')" class="px-3 py-2 text-xs font-bold border-b-2 border-transparent text-slate-400">✎ Рисование</button>
 <button id="tab-btn-dances" onclick="switchControlTab('dances')" class="px-3 py-2 text-xs font-bold border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition cursor-pointer"><i class="fa-solid fa-person"></i> Танцульки</button>
                         <button id="tab-btn-awards" onclick="switchControlTab('awards')" class="px-3 py-2 text-xs font-bold border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition cursor-pointer">
@@ -489,6 +492,37 @@
                         </button>
                     </div>
 
+                    <!-- Dell quiz panel -->
+                    <section id="tab-content-quiz" class="space-y-4 hidden" aria-label="Викторины">
+                        <label for="quiz-twitch-client" class="text-xs">Client ID приложения Twitch</label>
+                        <div class="dell-quiz-actions">
+                            <input id="quiz-twitch-client" data-quiz-client type="text" autocomplete="off" spellcheck="false">
+                            <button type="button" data-quiz-connect>Подключить Twitch</button>
+                        </div>
+                        <p data-quiz-chat role="status" class="text-xs text-slate-400">Чат dell11q отключён</p>
+                        <div class="dell-quiz-actions">
+                            <button type="button" data-quiz-start="quiz">Викторина</button>
+                            <button type="button" data-quiz-start="semantic">Словотрон</button>
+                            <button type="button" data-quiz-end>Завершить серию</button>
+                        </div>
+                        <div class="dell-quiz-actions">
+                            <button type="button" data-quiz-remove>Убрать из кадра</button>
+                            <button type="button" data-quiz-resume>Вернуть в кадр</button>
+                        </div>
+                        <p data-quiz-scene role="status" class="text-xs text-slate-400">Серия не запущена</p>
+                        <label class="text-sm">Масштаб в кадре
+                            <input data-quiz-scale type="range" min="0.4" max="1.8" step="0.05" value="1">
+                        </label>
+                        <button type="button" data-quiz-demo>Локальная проба</button>
+                        <form data-quiz-demo-guess hidden>
+                            <label class="text-sm">Пробный ответ из чата
+                                <input type="text" maxlength="65" autocomplete="off" required>
+                            </label>
+                            <button type="submit">Отправить ответ</button>
+                        </form>
+                        <p data-quiz-status role="status" class="text-sm"></p>
+                    </section>
+                    <!-- /Dell quiz panel -->
                     <div id="tab-content-awards" class="space-y-4 hidden">
                         <div>
                             <h3 class="text-sm font-bold text-white">Премия стримеру</h3>
@@ -1649,6 +1683,7 @@
                 startSharedStateStreams();
             }
 
+            window.initDellQuiz?.();
             window.addEventListener('pointermove', handleGlobalMouseMove);
             window.addEventListener('pointerup', handleGlobalMouseUp);
             window.addEventListener('pointercancel', handleGlobalMouseUp);
@@ -5090,6 +5125,7 @@
         }
 
         function clearAllOverlays() {
+            window.hideDellQuiz?.();
             activeOverlays = [];
             liveTextItemId = null;
             saveAndBroadcast();
@@ -5587,7 +5623,7 @@
 
             if (tab === 'dances') previewDancingCharacter();
             if (tab === 'accounts' && !accountAdminVerified) return;
-            ['text', 'image', 'video', 'links', 'widgets', 'dances', 'drawing', 'awards', 'sounds', 'music', 'accounts'].forEach(t => {
+            ['text', 'image', 'video', 'links', 'widgets', 'dances', 'drawing', 'quiz', 'awards', 'sounds', 'music', 'accounts'].forEach(t => {
                 const btn = document.getElementById(`tab-btn-${t}`);
                 const content = document.getElementById(`tab-content-${t}`);
                 if (!btn || !content) return;
@@ -5729,4 +5765,17 @@ renderOverlays = function(...args) {
 })();
 
 </script>
+<!-- Dell quiz assets -->
+<link rel="stylesheet" href="./dell-quiz.css">
+<script src="./dell-quiz-engine.js"></script>
+<script src="./dell-quiz-chat.js"></script>
+<script src="./dell-quiz-commons.js"></script>
+<script>
+window.initDellQuiz = () => {
+    const script = document.createElement('script');
+    script.src = './dell-quiz.js';
+    document.head.append(script);
+};
+</script>
+<!-- /Dell quiz assets -->
 </body></html>
