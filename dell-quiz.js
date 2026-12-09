@@ -414,16 +414,21 @@
             try {
                 const id = clientId.value.trim();
                 localStorage.setItem('dell11q:quiz:client', id);
+                report('');
+                chatStatus('Открываем авторизацию Twitch…', false);
                 chat.authorize(id);
-            } catch (error) { report(error.message); }
+            } catch (error) { chatStatus(error.message, false); }
         };
         async function connectChat() {
             if (!moderatorAuth?.uid) return;
             try {
-                chat.receiveAuthorization();
+                if (chat.receiveAuthorization()) switchControlTab('quiz');
                 stopChat?.();
                 stopChat = await chat.connect(message => { if (!local) accept(message); }, chatStatus);
-            } catch (error) { chatStatus(error.message, false); }
+            } catch (error) {
+                switchControlTab('quiz');
+                chatStatus(error.message, false);
+            }
         }
         function act(handler) {
             return async () => { try { await handler(); } catch (error) { report(error.message); } };

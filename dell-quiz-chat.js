@@ -9,22 +9,46 @@
     function authorize(clientId) {
         if (!/^[a-z0-9]{10,64}$/i.test(clientId)) throw Error('Укажи Client ID приложения Twitch.');
         const state = crypto.randomUUID();
-        sessionStorage.setItem(STORAGE + ':request', JSON.stringify({ clientId, state }));
-        const params = new URLSearchParams({ client_id: clientId, redirect_uri: redirect(),
-            scope: 'user:read:chat', response_type: 'token', state });
+        const redirectUri = redirect();
+        sessionStorage.setItem(STORAGE + ':request', JSON.stringify({ clientId, state, redirectUri }));
+        const params = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri,
+            scope: 'user:read:chat', response_type: 'token', force_verify: 'true', state });
         location.assign('https://id.twitch.tv/oauth2/authorize?' + params);
     }
 
     function receiveAuthorization() {
-        const params = new URLSearchParams(location.hash.slice(1));
-        if (!params.has('access_token') && !params.has('error')) return;
+        const url = new URL(location.href);
+        const fragment = new URLSearchParams(url.hash.slice(1));
         const request = JSON.parse(sessionStorage.getItem(STORAGE + ':request') || 'null');
+        const queryError = request && url.searchParams.has('error');
+        const errorCode = fragment.get('error') || (queryError ? url.searchParams.get('error') : null);
+        const hasCallback = fragment.has('access_token') || fragment.has('error') || queryError;
+        if (!request && !hasCallback) return false;
+
         sessionStorage.removeItem(STORAGE + ':request');
-        history.replaceState(null, '', location.pathname + location.search);
-        if (!request || params.get('state') !== request.state || !params.has('access_token')) {
-            throw Error('Twitch не подтвердил подключение. Подключи чат ещё раз.');
+        if (hasCallback) {
+            url.hash = '';
+            if (queryError) {
+                for (const key of ['error', 'error_description', 'state']) url.searchParams.delete(key);
+            }
+            history.replaceState(null, '', url.pathname + url.search);
         }
-        sessionStorage.setItem(STORAGE, JSON.stringify({ token: params.get('access_token'), clientId: request.clientId }));
+        if (!hasCallback) {
+            throw Error('Пульт не получил ответ от Twitch. Проверь, что в OAuth Redirect URLs указан точный адрес: ' + (request.redirectUri || redirect()));
+        }
+        if (queryError || fragment.has('error')) {
+            if (errorCode === 'access_denied') {
+                throw Error('Доступ к чату Twitch отклонён. Подключи Twitch ещё раз и нажми «Авторизовать».');
+            }
+            const code = /^[a-z_]{1,40}$/.test(errorCode || '') ? ' (' + errorCode + ')' : '';
+            throw Error('Twitch не завершил авторизацию' + code + '. Проверь Client ID и OAuth Redirect URLs.');
+        }
+        const token = fragment.get('access_token');
+        if (!request || fragment.get('state') !== request.state || !token) {
+            throw Error('Не удалось подтвердить возврат из Twitch. Начни подключение заново в этой вкладке.');
+        }
+        sessionStorage.setItem(STORAGE, JSON.stringify({ token, clientId: request.clientId }));
+        return true;
     }
 
     async function fetchJson(url, options) {
@@ -37,8 +61,12 @@
         const credentials = JSON.parse(sessionStorage.getItem(STORAGE) || 'null');
         if (!credentials) return null;
         const { token, clientId } = credentials;
+        onStatus('Проверяем авторизацию Twitch…', false);
         const identity = await fetchJson('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: 'OAuth ' + token } });
-        if (identity.client_id !== clientId || !identity.scopes?.includes('user:read:chat')) {
+        if (identity.client_id !== clientId) {
+            throw Error('Авторизация Twitch выдана для другого Client ID. Подключи Twitch заново.');
+        }
+        if (!identity.scopes?.includes('user:read:chat')) {
             throw Error('Разреши чтение чата Twitch при подключении.');
         }
         const headers = { Authorization: 'Bearer ' + token, 'Client-Id': clientId };
@@ -153,7 +181,13 @@
                     name: chat.chatter_user_name || chat.chatter_user_login });
             });
         }
-        open(SOCKET, false);
+        onStatus('Подключаемся к чату dell11q…', false);
+        try {
+            open(SOCKET, false);
+        } catch (error) {
+            stop();
+            throw error;
+        }
         return stop;
     }
 
