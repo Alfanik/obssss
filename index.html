@@ -1289,6 +1289,26 @@
             let closed = false;
             let connecting = false;
             let retryDelay = 2000;
+            let releaseStreamLock = null;
+            const reserveStream = () => {
+                if (!navigator.locks) return Promise.resolve(true);
+                // Firebase uses HTTP/1.1. Duplicate streams across tabs can exhaust its connection pool.
+                return new Promise(resolve => {
+                    navigator.locks.request('dell:firebase-stream:' + path, { ifAvailable: true }, lock => {
+                        if (!lock || closed) {
+                            resolve(false);
+                            return;
+                        }
+                        return new Promise(release => {
+                            releaseStreamLock = release;
+                            resolve(true);
+                        });
+                    }).catch(error => {
+                        console.warn('Не удалось ограничить число потоков Firebase:', error.message);
+                        resolve(true);
+                    });
+                });
+            };
             const disconnect = () => {
                 clearTimeout(renewalTimer);
                 if (source) {
@@ -1296,6 +1316,8 @@
                     source.close();
                     source = null;
                 }
+                releaseStreamLock?.();
+                releaseStreamLock = null;
             };
             const retry = () => {
                 disconnect();
@@ -1322,6 +1344,14 @@
                     disconnect();
                     const url = new URL(`${path}.json`, window.location.href);
                     url.searchParams.set('auth', auth.idToken);
+                    if (!await reserveStream()) {
+                        retry();
+                        return;
+                    }
+                    if (closed) {
+                        disconnect();
+                        return;
+                    }
                     const current = source = new EventSource(url.toString());
                     // Reopen before token expiry; quiet streams need renewal too.
                     renewalTimer = setTimeout(retry, Math.max(1000, auth.expiresAt - Date.now() - 60000));

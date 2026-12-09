@@ -536,12 +536,41 @@
 
     let latest = null;
     if (overlay || moderatorAuth?.uid) {
-        openOverlayRealtimeStream(base + '/view', event => {
+        let viewRevision = 0;
+        let viewRequest = null;
+        const stream = openOverlayRealtimeStream(base + '/view', event => {
             try {
                 latest = mergeFirebaseStreamEvent(latest, event);
+                viewRevision++;
                 if (!local) display(latest);
             } catch (error) { report(error.message); }
         });
+        const fallback = setInterval(async () => {
+            if (stream.connected || viewRequest) return;
+            const request = viewRequest = new AbortController();
+            const timeout = setTimeout(() => request.abort(), 8_000);
+            const revision = viewRevision;
+            try {
+                const response = await firebaseFetch(base + '/view.json', {
+                    cache: 'no-store', signal: request.signal
+                });
+                if (!response.ok) return;
+                const view = await response.json();
+                if (request.signal.aborted || revision !== viewRevision) return;
+                latest = view;
+                if (!local) display(latest);
+            } catch (error) {
+                if (!request.signal.aborted) console.warn('Не удалось получить экран викторины:', error.message);
+            } finally {
+                clearTimeout(timeout);
+                viewRequest = null;
+            }
+        }, 3_000);
+        window.addEventListener('pagehide', () => {
+            clearInterval(fallback);
+            viewRequest?.abort();
+            stream.close();
+        }, { once: true });
     }
     setInterval(tick, 350);
 })();
