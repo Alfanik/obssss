@@ -1131,7 +1131,8 @@
             authRefreshPromise = fetch(`${FIREBASE_TOKEN_URL}/token?key=${FIREBASE_API_KEY}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: moderatorAuth.refreshToken })
+                body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: moderatorAuth.refreshToken }),
+                signal: AbortSignal.timeout(12_000)
             })
                 .then(async response => {
                     const data = await response.json();
@@ -1282,6 +1283,38 @@
             return new Error(detail ? `Firebase HTTP ${response.status}: ${detail}` : `Firebase HTTP ${response.status}`);
         }
 
+        const FIREBASE_STREAM_LIMIT = 3;
+        let localFirebaseStreamCount = 0;
+
+        function reserveFirebaseStream(path) {
+            // Reserve connections for Firebase REST requests and CORS preflights.
+            if (!navigator.locks) {
+                if (localFirebaseStreamCount >= FIREBASE_STREAM_LIMIT) return Promise.resolve(null);
+                localFirebaseStreamCount++;
+                return Promise.resolve(() => { localFirebaseStreamCount--; });
+            }
+
+            return new Promise((resolve, reject) => {
+                navigator.locks.request('dell:firebase-stream:' + path, { ifAvailable: true }, async pathLock => {
+                    if (!pathLock) {
+                        resolve(null);
+                        return;
+                    }
+                    for (let slot = 0; slot < FIREBASE_STREAM_LIMIT; slot++) {
+                        const acquired = await navigator.locks.request('dell:firebase-slot:' + slot,
+                            { ifAvailable: true }, slotLock => {
+                                if (!slotLock) return false;
+                                return new Promise(release => {
+                                    resolve(() => release(true));
+                                });
+                            });
+                        if (acquired) return;
+                    }
+                    resolve(null);
+                }).catch(reject);
+            });
+        }
+
         function openOverlayRealtimeStream(path, onUpdate) {
             let source = null;
             let retryTimer = null;
@@ -1290,25 +1323,6 @@
             let connecting = false;
             let retryDelay = 2000;
             let releaseStreamLock = null;
-            const reserveStream = () => {
-                if (!navigator.locks) return Promise.resolve(true);
-                // Firebase uses HTTP/1.1. Duplicate streams across tabs can exhaust its connection pool.
-                return new Promise(resolve => {
-                    navigator.locks.request('dell:firebase-stream:' + path, { ifAvailable: true }, lock => {
-                        if (!lock || closed) {
-                            resolve(false);
-                            return;
-                        }
-                        return new Promise(release => {
-                            releaseStreamLock = release;
-                            resolve(true);
-                        });
-                    }).catch(error => {
-                        console.warn('Не удалось ограничить число потоков Firebase:', error.message);
-                        resolve(true);
-                    });
-                });
-            };
             const disconnect = () => {
                 clearTimeout(renewalTimer);
                 if (source) {
@@ -1344,7 +1358,8 @@
                     disconnect();
                     const url = new URL(`${path}.json`, window.location.href);
                     url.searchParams.set('auth', auth.idToken);
-                    if (!await reserveStream()) {
+                    releaseStreamLock = await reserveFirebaseStream(path);
+                    if (!releaseStreamLock) {
                         retry();
                         return;
                     }
@@ -1438,10 +1453,12 @@
                     }
                 }
             );
-            const fallback = setInterval(() => {
+            const refresh = () => {
                 if (!overlayStateStream?.connected) fetchStateFromCloud();
                 if (!overlayFastUpdatesStream?.connected) fetchFastUpdatesFromCloud();
-            }, 15000);
+            };
+            refresh();
+            const fallback = setInterval(refresh, 3000);
             window.addEventListener('pagehide', () => {
                 clearInterval(fallback);
                 clearTimeout(streamedStateTimer);
@@ -1472,13 +1489,15 @@
                     } catch (error) { console.error('Ошибка потока звуков:', error); }
                 }
             );
-            // Process a coalesced latest snapshot too if an event arrived during playback setup.
-            const fallback = setInterval(() => {
+            // Read missed events even if an earlier stream notification arrived during playback setup.
+            const refresh = () => {
                 if (overlayVoiceStream?.connected) pollVoiceOffers(voiceStreamState);
                 else pollVoiceOffers();
                 if (overlaySoundEventsStream?.connected) fetchOverlaySoundEvents(soundStreamState);
                 else fetchOverlaySoundEvents();
-            }, 15000);
+            };
+            refresh();
+            const fallback = setInterval(refresh, 2000);
             window.addEventListener('pagehide', () => {
                 clearInterval(fallback);
                 overlayVoiceStream?.close();
@@ -1705,7 +1724,6 @@
             if (modeParam === 'overlay') {
                 switchView('overlay');
                 startOverlayRealtimeUpdates();
-                pollVoiceOffers();
             } else {
                 switchView('operator');
                 document.getElementById('overlay-layout-editor')?.addEventListener('toggle', () => updateOverlayPositions());
@@ -1900,13 +1918,20 @@
             return new Map(items.map(item => [item.id, JSON.stringify(item)]));
         }
 
-        async function saveMergedOverlayState(localSnapshot, localState) {
+        function reportSceneTimeout(stage) {
+            return error => {
+                if (error.name === 'TimeoutError') throw new Error('Firebase не ответила вовремя: ' + stage, { cause: error });
+                throw error;
+            };
+        }
+
+        async function saveMergedOverlayState(localState) {
             for (let attempt = 0; attempt < 4; attempt++) {
                 const readResponse = await firebaseFetch(FIREBASE_DB_URL, {
                     cache: 'no-store',
                     headers: { 'X-Firebase-ETag': 'true' },
                     signal: AbortSignal.timeout(15_000)
-                });
+                }).catch(reportSceneTimeout('чтение общей сцены'));
                 if (!readResponse.ok) throw await getFirebaseError(readResponse);
                 const etag = readResponse.headers.get('ETag');
                 if (!etag) throw new Error('Firebase не вернул ETag для безопасного сохранения общего оверлея');
@@ -1933,7 +1958,7 @@
                     headers: { 'Content-Type': 'application/json', 'If-Match': etag },
                     body: JSON.stringify(mergedState),
                     signal: AbortSignal.timeout(15_000)
-                });
+                }).catch(reportSceneTimeout('запись общей сцены'));
                 if (writeResponse.status === 412) continue;
                 if (!writeResponse.ok) throw await getFirebaseError(writeResponse);
                 lastSyncedOverlaySnapshot = mergedState;
@@ -2023,7 +2048,8 @@
             cloudWritesPending++;
             cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() =>
                 Promise.all(snapshot.map(uploadMediaAsset))
-                    .then(() => saveMergedOverlayState(snapshot, localState))
+                    .catch(reportSceneTimeout('загрузка медиа'))
+                    .then(() => saveMergedOverlayState(localState))
                     .then(mergedState => {
                         lastSyncedOverlaySnapshot = mergedState;
                         if (mutationVersion === overlayMutationVersion &&
@@ -2220,8 +2246,11 @@
         function fetchFastUpdatesFromCloud() {
             if (fastUpdatesFetchPending) return;
             fastUpdatesFetchPending = true;
-            firebaseFetch(`${FIREBASE_FAST_UPDATES_URL}.json`, { cache: 'no-store' })
-                .then(res => res.json())
+            firebaseFetch(`${FIREBASE_FAST_UPDATES_URL}.json`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+                .then(async response => {
+                    if (!response.ok) throw await getFirebaseError(response);
+                    return response.json();
+                })
                 .then(applyFastOverlayUpdates)
                 .catch(err => console.error("Ошибка быстрой загрузки:", err))
                 .finally(() => { fastUpdatesFetchPending = false; });
@@ -2243,7 +2272,7 @@
             // Stream events already contain the data: do not download it a second time.
             const request = arguments.length
                 ? Promise.resolve(streamData === null ? null : JSON.parse(JSON.stringify(streamData)))
-                : firebaseFetch(FIREBASE_DB_URL, { cache: 'no-store' }).then(res => {
+                : firebaseFetch(FIREBASE_DB_URL, { cache: 'no-store', signal: AbortSignal.timeout(10_000) }).then(res => {
                     if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
                     return res.json();
                 });
@@ -4373,7 +4402,7 @@
             try {
                 let events = streamData;
                 if (!arguments.length) {
-                    const response = await firebaseFetch(`${FIREBASE_SOUND_EVENTS_URL}.json`, { cache: 'no-store' });
+                    const response = await firebaseFetch(`${FIREBASE_SOUND_EVENTS_URL}.json`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
                     if (!response.ok) throw await getFirebaseError(response);
                     events = await response.json();
                 }
@@ -4405,7 +4434,7 @@
             try {
                 let sessions = streamData;
                 if (!arguments.length) {
-                    const response = await firebaseFetch(`${FIREBASE_VOICE_URL}/sessions.json`, { cache: 'no-store' });
+                    const response = await firebaseFetch(`${FIREBASE_VOICE_URL}/sessions.json`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
                     if (!response.ok) throw new Error(`Firebase HTTP ${response.status}`);
                     sessions = await response.json();
                 }
