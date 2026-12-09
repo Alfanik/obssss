@@ -1792,7 +1792,8 @@
             const upload = firebaseFetch(`${FIREBASE_ASSETS_URL}/${encodeURIComponent(assetKey)}.json?print=silent`, {
                 method: 'PUT',
                 body: JSON.stringify(item.url),
-                headers: { 'Content-Type': 'application/json' }
+                headers: { 'Content-Type': 'application/json' },
+                signal: AbortSignal.timeout(45_000)
             })
                 .then(async res => {
                     if (!res.ok) throw await getFirebaseError(res);
@@ -1873,7 +1874,8 @@
             for (let attempt = 0; attempt < 4; attempt++) {
                 const readResponse = await firebaseFetch(FIREBASE_DB_URL, {
                     cache: 'no-store',
-                    headers: { 'X-Firebase-ETag': 'true' }
+                    headers: { 'X-Firebase-ETag': 'true' },
+                    signal: AbortSignal.timeout(15_000)
                 });
                 if (!readResponse.ok) throw await getFirebaseError(readResponse);
                 const etag = readResponse.headers.get('ETag');
@@ -1899,7 +1901,8 @@
                 const writeResponse = await firebaseFetch(FIREBASE_DB_URL, {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json', 'If-Match': etag },
-                    body: JSON.stringify(mergedState)
+                    body: JSON.stringify(mergedState),
+                    signal: AbortSignal.timeout(15_000)
                 });
                 if (writeResponse.status === 412) continue;
                 if (!writeResponse.ok) throw await getFirebaseError(writeResponse);
@@ -2098,7 +2101,8 @@
                         queue.pending = null;
                         const response = await firebaseFetch(`${FIREBASE_FAST_UPDATES_URL}/${encodeURIComponent(item.id)}.json`, {
                             method: 'PATCH', body: JSON.stringify(payload),
-                            headers: { 'Content-Type': 'application/json' }
+                            headers: { 'Content-Type': 'application/json' },
+                            signal: AbortSignal.timeout(15_000)
                         });
                         if (!response.ok) throw await getFirebaseError(response);
                     }
