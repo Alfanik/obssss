@@ -1,0 +1,61 @@
+.dell-capture-panel {
+    display: grid;
+    gap: 12px;
+    color: #eee4eb;
+    font-size: 13px;
+}
+.dell-capture-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.dell-capture-panel button {
+    justify-self: start;
+    padding: 8px 12px;
+    border: 1px solid #735467;
+    background: #35252f;
+    color: #fff;
+}
+.dell-capture-panel button[data-capture-start] {
+    background: #a6244c;
+    border-color: #cb4e73;
+}
+.dell-capture-panel button:disabled,
+.dell-capture-panel input:disabled {
+    opacity: .55;
+}
+.dell-capture-panel p {
+    margin: 0;
+    color: #c9b5c2;
+}
+.dell-capture-panel label {
+    display: grid;
+    grid-template-columns: minmax(105px, 1fr) 2fr;
+    align-items: center;
+    gap: 8px;
+}
+.dell-capture-panel input[data-capture-link] {
+    padding: 7px 9px;
+    border: 1px solid #735467;
+    width: 100%;
+}
+.dell-capture-video {
+    position: absolute;
+    z-index: 30;
+    height: auto;
+    aspect-ratio: auto 16 / 9;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+#operator-overlay-canvas .dell-capture-video {
+    pointer-events: auto;
+    touch-action: none;
+    cursor: grab;
+    outline-offset: 4px;
+}
+#operator-overlay-canvas .dell-capture-video:active {
+    cursor: grabbing;
+}
+#operator-overlay-canvas .dell-capture-video:focus-visible {
+    outline: 3px solid #ff8096;
+}

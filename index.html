@@ -252,6 +252,9 @@
                         <button id="tab-btn-widgets" onclick="switchControlTab('widgets')" class="px-3 py-2 text-xs font-bold border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition cursor-pointer">
                             <i class="fa-solid fa-shapes text-amber-400"></i> Виджеты
                         </button>
+                        <!-- Dell capture tab -->
+                        <button id="tab-btn-capture" type="button" onclick="switchControlTab('capture')" class="px-3 py-2 text-xs font-bold border-b-2 border-transparent text-slate-400">Захват</button>
+                        <!-- /Dell capture tab -->
                         <!-- Dell quiz tab -->
                         <button id="tab-btn-quiz" type="button" onclick="switchControlTab('quiz')" class="px-3 py-2 text-xs font-bold border-b-2 border-transparent text-slate-400">Викторины</button>
                         <!-- /Dell quiz tab -->
@@ -492,6 +495,26 @@
                         </button>
                     </div>
 
+                    <!-- Dell capture panel -->
+                    <div id="tab-content-capture" class="hidden">
+                        <div class="dell-capture-panel">
+                            <div class="dell-capture-actions">
+                                <button type="button" data-capture-start>Выбрать окно или экран</button>
+                                <button type="button" data-capture-stop disabled>Остановить захват</button>
+                            </div>
+                            <p data-capture-status role="status">Подключаем настройки захвата…</p>
+                            <label>Масштаб
+                                <input data-capture-scale type="range" min="20" max="200" value="100" disabled>
+                            </label>
+                            <label>Громкость в OBS
+                                <input data-capture-volume type="range" min="0" max="100" value="100" disabled>
+                            </label>
+                            <p>Для перемещения перетащите видео в предпросмотре.</p>
+                            <button type="button" data-capture-copy>Подготовить ссылку OBS</button>
+                            <input data-capture-link aria-label="Ссылка браузерного источника OBS" type="text" readonly hidden>
+                        </div>
+                    </div>
+                    <!-- /Dell capture panel -->
                     <!-- Dell quiz panel -->
                     <section id="tab-content-quiz" class="space-y-4 hidden" aria-label="Викторины">
                         <label for="quiz-twitch-client" class="text-xs">Client ID приложения Twitch</label>
@@ -964,8 +987,6 @@
         let mediaMigrationStarted = false;
         let overlayStateStream = null;
         let overlayFastUpdatesStream = null;
-        let overlayVoiceStream = null;
-        let overlaySoundEventsStream = null;
         let soundEventsFetchPending = false;
         const handledSoundEventIds = new Set();
         const pendingSoundAssetLoads = new Map();
@@ -1428,31 +1449,33 @@
             fetchStateFromCloud(streamedOverlayState);
         }
 
-        function startSharedStateStreams() {
-            overlayStateStream = openOverlayRealtimeStream(
-                FIREBASE_DB_URL.replace(/\.json$/, ''),
-                event => {
-                    try {
-                        streamedOverlayState = mergeFirebaseStreamEvent(streamedOverlayState, event);
-                        streamedStatePending = true;
-                        flushStreamedOverlayState();
-                    } catch (error) {
-                        console.error('Ошибка потока состояния:', error);
-                        fetchStateFromCloud();
+        function startSharedStateStreams(realtime = false) {
+            if (realtime) {
+                overlayStateStream = openOverlayRealtimeStream(
+                    FIREBASE_DB_URL.replace(/\.json$/, ''),
+                    event => {
+                        try {
+                            streamedOverlayState = mergeFirebaseStreamEvent(streamedOverlayState, event);
+                            streamedStatePending = true;
+                            flushStreamedOverlayState();
+                        } catch (error) {
+                            console.error('Ошибка потока состояния:', error);
+                            fetchStateFromCloud();
+                        }
                     }
-                }
-            );
-            overlayFastUpdatesStream = openOverlayRealtimeStream(
-                FIREBASE_FAST_UPDATES_URL,
-                event => {
-                    try {
-                        fastStreamState = mergeFirebaseStreamEvent(fastStreamState, event);
-                        applyFastOverlayUpdates(fastStreamState);
-                    } catch (error) {
-                        console.error('Ошибка потока координат:', error);
+                );
+                overlayFastUpdatesStream = openOverlayRealtimeStream(
+                    FIREBASE_FAST_UPDATES_URL,
+                    event => {
+                        try {
+                            fastStreamState = mergeFirebaseStreamEvent(fastStreamState, event);
+                            applyFastOverlayUpdates(fastStreamState);
+                        } catch (error) {
+                            console.error('Ошибка потока координат:', error);
+                        }
                     }
-                }
-            );
+                );
+            }
             const refresh = () => {
                 if (!overlayStateStream?.connected) fetchStateFromCloud();
                 if (!overlayFastUpdatesStream?.connected) fetchFastUpdatesFromCloud();
@@ -1468,41 +1491,15 @@
         }
 
         function startOverlayRealtimeUpdates() {
-            startSharedStateStreams();
-            let voiceStreamState = null;
-            let soundStreamState = null;
-            overlayVoiceStream = openOverlayRealtimeStream(
-                `${FIREBASE_VOICE_URL}/sessions`,
-                event => {
-                    try {
-                        voiceStreamState = mergeFirebaseStreamEvent(voiceStreamState, event);
-                        pollVoiceOffers(voiceStreamState);
-                    } catch (error) { console.error('Ошибка потока микрофона:', error); }
-                }
-            );
-            overlaySoundEventsStream = openOverlayRealtimeStream(
-                FIREBASE_SOUND_EVENTS_URL,
-                event => {
-                    try {
-                        soundStreamState = mergeFirebaseStreamEvent(soundStreamState, event);
-                        fetchOverlaySoundEvents(soundStreamState);
-                    } catch (error) { console.error('Ошибка потока звуков:', error); }
-                }
-            );
-            // Read missed events even if an earlier stream notification arrived during playback setup.
-            const refresh = () => {
-                if (overlayVoiceStream?.connected) pollVoiceOffers(voiceStreamState);
-                else pollVoiceOffers();
-                if (overlaySoundEventsStream?.connected) fetchOverlaySoundEvents(soundStreamState);
-                else fetchOverlaySoundEvents();
+            // Keep the three streaming connections available for the visible overlay.
+            startSharedStateStreams(true);
+            const refreshAudio = () => {
+                void pollVoiceOffers();
+                void fetchOverlaySoundEvents();
             };
-            refresh();
-            const fallback = setInterval(refresh, 2000);
-            window.addEventListener('pagehide', () => {
-                clearInterval(fallback);
-                overlayVoiceStream?.close();
-                overlaySoundEventsStream?.close();
-            }, { once: true });
+            refreshAudio();
+            const timer = setInterval(refreshAudio, 1000);
+            window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
         }
 
         let moderatorActivity = null;
@@ -1732,6 +1729,7 @@
             }
 
             window.initDellQuiz?.();
+            window.initDellCapture?.();
             window.addEventListener('pointermove', handleGlobalMouseMove);
             window.addEventListener('pointerup', handleGlobalMouseUp);
             window.addEventListener('pointercancel', handleGlobalMouseUp);
@@ -4689,7 +4687,8 @@
 
             canvases.forEach(canvas => {
                 Array.from(canvas.children).forEach(node => {
-                    if (!visibleIds.has(node.dataset.id) && !node.hasAttribute('data-drawing-input')) node.remove();
+                    if (!visibleIds.has(node.dataset.id) && !node.hasAttribute('data-drawing-input') &&
+                        !node.hasAttribute('data-dell-capture')) node.remove();
                 });
             });
 
@@ -5686,7 +5685,7 @@
 
             if (tab === 'dances') previewDancingCharacter();
             if (tab === 'accounts' && !accountAdminVerified) return;
-            ['text', 'image', 'video', 'links', 'widgets', 'dances', 'drawing', 'quiz', 'awards', 'sounds', 'music', 'accounts'].forEach(t => {
+            ['text', 'image', 'video', 'links', 'widgets', 'dances', 'drawing', 'quiz', 'capture', 'awards', 'sounds', 'music', 'accounts'].forEach(t => {
                 const btn = document.getElementById(`tab-btn-${t}`);
                 const content = document.getElementById(`tab-content-${t}`);
                 if (!btn || !content) return;
@@ -5841,4 +5840,14 @@ window.initDellQuiz = () => {
 };
 </script>
 <!-- /Dell quiz assets -->
+<!-- Dell capture assets -->
+<link rel="stylesheet" href="./dell-capture.css">
+<script>
+window.initDellCapture = () => {
+    const script = document.createElement('script');
+    script.src = './dell-capture.js';
+    document.head.append(script);
+};
+</script>
+<!-- /Dell capture assets -->
 </body></html>
