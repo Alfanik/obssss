@@ -236,24 +236,47 @@
         }
     }
 
+    async function gatherCaptureDescription(peer) {
+        await new Promise(resolve => {
+            const finish = () => {
+                clearTimeout(timeout);
+                peer.removeEventListener('icegatheringstatechange', check);
+                resolve();
+            };
+            const check = () => {
+                if (peer.iceGatheringState === 'complete') finish();
+            };
+            // An unreachable ICE server can hold gathering open after other candidates arrive.
+            const timeout = setTimeout(finish, 8_000);
+            peer.addEventListener('icegatheringstatechange', check);
+            check();
+        });
+        if (peer.signalingState === 'closed') return null;
+        const description = peer.localDescription;
+        if (!description?.sdp.split(/\r?\n/).some(line => line.startsWith('a=candidate:'))) {
+            throw Error('Не удалось получить сетевой адрес для захвата. Проверьте сеть и настройки STUN/TURN.');
+        }
+        return pack(description);
+    }
+
     async function negotiateSender(current, receiver) {
         current.peer?.close();
         const peer = new RTCPeerConnection(VOICE_RTC_CONFIG);
         current.peer = peer;
         current.receiver = receiver.id;
         current.offerId = crypto.randomUUID();
-        current.attemptedAt = Date.now();
         for (const track of current.stream.getTracks()) {
             if (track.readyState === 'live') peer.addTrack(track, current.stream);
         }
         await peer.setLocalDescription(await peer.createOffer());
-        await waitForIceGatheringComplete(peer);
-        if (sender !== current || current.peer !== peer) return;
+        const description = await gatherCaptureDescription(peer);
+        if (!description || sender !== current || current.peer !== peer) return;
         await updateOwned(current, {
-            offer: { ...pack(peer.localDescription), id: current.offerId, receiver: receiver.id },
+            offer: { ...description, id: current.offerId, receiver: receiver.id },
             answer: null
         });
-        renewalAt = Date.now() + renewMs;
+        current.attemptedAt = Date.now();
+        renewalAt = current.attemptedAt + renewMs;
     }
 
     async function updateSender(room) {
@@ -287,14 +310,20 @@
         }
         const peer = current.peer;
         const needsOffer = current.offerId !== live.offer?.id || current.receiver !== receiver.id;
-        const retry = peer && peer.connectionState !== 'connected' && Date.now() - current.attemptedAt > 18_000;
-        if (!peer || needsOffer || retry) {
+        if (!peer || needsOffer) {
             note('Устанавливаем видеосвязь с OBS…');
             await negotiateSender(current, receiver);
             return;
         }
         if (!peer.remoteDescription && live.answer?.offer === current.offerId && live.answer.receiver === receiver.id) {
             await peer.setRemoteDescription({ type: 'answer', sdp: live.answer.sdp });
+            current.attemptedAt = Date.now();
+        }
+        const retry = peer.connectionState !== 'connected' && Date.now() - current.attemptedAt > 18_000;
+        if (retry) {
+            note('Повторяем подключение к OBS. Для этой сети может понадобиться TURN.');
+            await negotiateSender(current, receiver);
+            return;
         }
         if (peer.connectionState === 'connected') {
             const audio = current.stream.getAudioTracks().some(track => track.readyState === 'live');
@@ -351,9 +380,9 @@
         try {
             await peer.setRemoteDescription({ type: 'offer', sdp: live.offer.sdp });
             await peer.setLocalDescription(await peer.createAnswer());
-            await waitForIceGatheringComplete(peer);
-            if (incoming !== current) return;
-            const answer = { ...pack(peer.localDescription), offer: current.id, receiver: peerId };
+            const description = await gatherCaptureDescription(peer);
+            if (!description || incoming !== current) return;
+            const answer = { ...description, offer: current.id, receiver: peerId };
             await request(livePath() + '/answer', 'PUT', answer);
             current.answer = answer;
         } catch (error) {
