@@ -5967,7 +5967,11 @@ window.initDellQuiz = () => {
 <script>
 window.initDellCapture = () => {
     const script = document.createElement('script');
-    script.src = './dell-capture.js';
+    script.src = './dell-capture.js?v=2';
+    script.onerror = () => {
+        const status = document.querySelector('[data-capture-status]');
+        if (status) status.textContent = 'Модуль захвата не загрузился. Обновите страницу после публикации файлов Dell.';
+    };
     document.head.append(script);
 };
 </script>
